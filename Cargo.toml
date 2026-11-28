@@ -8,7 +8,8 @@ repository = "https://github.com/dnaeon/rust-sshkeys"
 readme = "README.md"
 keywords = ["ssh", "openssh", "parser", "key", "certificate"]
 categories = ["cryptography", "parser-implementations", "encoding"]
-license-file = "LICENSE"
+license = "BSD-2-Clause"
+exclude = [".github/", ".travis.yml", "renovate.json"]
 
 [dependencies]
 base64 = "0.22"
