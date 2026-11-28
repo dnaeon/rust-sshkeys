@@ -82,6 +82,11 @@ pub struct Certificate {
 
     /// Associated comment, if any.
     pub comment: Option<String>,
+
+    // The portion of the certificate that is covered by the signature, i.e.
+    // every field up to (but not including) the `signature` field. This is
+    // captured during parsing and used by `verify_signature`.
+    signed_bytes: Vec<u8>,
 }
 
 impl Certificate {
@@ -160,6 +165,11 @@ impl Certificate {
         let signature_key = reader
             .read_bytes()
             .and_then(|v| PublicKey::from_bytes(&v))?;
+
+        // Everything read so far (up to but not including the `signature`
+        // field) is the data that is covered by the certificate signature.
+        let signed_bytes = decoded[..reader.get_offset()].to_vec();
+
         let signature = reader.read_bytes()?;
 
         let cert = Certificate {
@@ -178,9 +188,35 @@ impl Certificate {
             signature_key: signature_key,
             signature: signature,
             comment: comment,
+            signed_bytes: signed_bytes,
         };
 
         Ok(cert)
+    }
+
+    /// Verifies the signature of the certificate against its signature key.
+    ///
+    /// An OpenSSH certificate is signed by a certificate authority (CA), whose
+    /// public key is embedded in the certificate as the `signature_key` field.
+    /// This method checks that the `signature` field is a valid signature,
+    /// produced by the CA, over the signed portion of the certificate.
+    ///
+    /// Returns `Ok(())` when the signature is valid and an `Err` otherwise, e.g.
+    /// when the signature does not verify, the signature algorithm is not
+    /// supported or the signature is malformed.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # use sshkeys;
+    /// # fn example() -> sshkeys::Result<()> {
+    /// let cert = sshkeys::Certificate::from_path("/path/to/id_ed25519-cert.pub")?;
+    /// cert.verify_signature()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn verify_signature(&self) -> Result<()> {
+        super::verify::verify(&self.signature_key, &self.signature, &self.signed_bytes)
     }
 }
 

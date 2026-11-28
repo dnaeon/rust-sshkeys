@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 
+extern crate base64;
 extern crate sshkeys;
+
+use base64::Engine;
 
 #[test]
 fn test_rsa_pubkey_1024() {
@@ -914,4 +917,82 @@ pub fn test_ed25519_sk_pubkey() {
     // Key size should be 32 bytes
     // https://tools.ietf.org/html/draft-josefsson-eddsa-ed25519-03#section-5.5
     assert_eq!(ed25519.key.len(), 32);
+}
+
+// Signature verification tests.
+//
+// Verification dispatches on the certificate's `signature_key` (the CA public
+// key), not on the certified subject key. The certificates in `tests/test-keys`
+// are signed by two CAs only:
+//
+//   - an RSA CA (`ssh_ca_user_key`, type `ssh-rsa`), which signs every user
+//     certificate regardless of the subject key type, and
+//   - an Ed25519 CA (`ssh_ca_host_key`), which signs `id_ed25519_host-cert.pub`.
+//
+// So the positive tests below exercise RSA-CA and Ed25519-CA verification. No
+// certificate signed by a DSA or ECDSA CA exists in the repository (and OpenSSH
+// >= 9.8 can no longer generate DSA keys), so those CA paths are not covered by
+// an end-to-end fixture. See issue #4.
+
+#[test]
+fn test_verify_rsa_ca_user_cert() {
+    // Signed by the RSA CA (`ssh_ca_user_key`).
+    let cert = sshkeys::Certificate::from_path("tests/test-keys/id_rsa_2048-cert.pub").unwrap();
+    assert_eq!(cert.signature_key.key_type.name, "ssh-rsa");
+    cert.verify_signature()
+        .expect("RSA-CA signature should verify");
+}
+
+#[test]
+fn test_verify_rsa_ca_ecdsa_subject_cert() {
+    // An ECDSA subject key certified by the RSA CA: still an RSA signature.
+    let cert = sshkeys::Certificate::from_path("tests/test-keys/id_ecdsa_521-cert.pub").unwrap();
+    assert_eq!(cert.signature_key.key_type.name, "ssh-rsa");
+    cert.verify_signature()
+        .expect("RSA-CA signature should verify");
+}
+
+#[test]
+fn test_verify_rsa_ca_dsa_subject_cert() {
+    // A DSA subject key certified by the RSA CA: still an RSA signature.
+    let cert = sshkeys::Certificate::from_path("tests/test-keys/id_dsa_1024-cert.pub").unwrap();
+    assert_eq!(cert.signature_key.key_type.name, "ssh-rsa");
+    cert.verify_signature()
+        .expect("RSA-CA signature should verify");
+}
+
+#[test]
+fn test_verify_ed25519_ca_host_cert() {
+    // Signed by the Ed25519 CA (`ssh_ca_host_key`).
+    let cert =
+        sshkeys::Certificate::from_path("tests/test-keys/id_ed25519_host-cert.pub").unwrap();
+    assert_eq!(cert.signature_key.key_type.name, "ssh-ed25519");
+    cert.verify_signature()
+        .expect("Ed25519-CA signature should verify");
+}
+
+#[test]
+fn test_verify_tampered_signature_fails() {
+    // Tampering with the certificate body must make verification fail. We parse
+    // a certificate, flip a byte in its base64 payload and confirm the
+    // resulting (still well-formed) certificate no longer verifies.
+    let contents = std::fs::read_to_string("tests/test-keys/id_ed25519_host-cert.pub").unwrap();
+    let mut parts = contents.split_whitespace();
+    let kt = parts.next().unwrap();
+    let data = parts.next().unwrap();
+
+    let mut decoded = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+    // Flip a byte roughly in the middle of the blob (well past the header, well
+    // before the signature) so the blob still parses but no longer matches the
+    // signature.
+    let idx = decoded.len() / 2;
+    decoded[idx] ^= 0xff;
+    let reencoded = base64::engine::general_purpose::STANDARD.encode(&decoded);
+
+    let tampered = format!("{} {}", kt, reencoded);
+    let cert = sshkeys::Certificate::from_string(&tampered).unwrap();
+    assert!(
+        cert.verify_signature().is_err(),
+        "tampered certificate must not verify"
+    );
 }

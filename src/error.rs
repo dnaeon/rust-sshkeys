@@ -29,6 +29,9 @@ pub(crate) enum ErrorKind {
     KeyTypeMismatch,
     UnknownKeyType(String),
     UnknownCurve(String),
+    UnsupportedSignatureAlgorithm(String),
+    InvalidSignatureFormat,
+    SignatureVerificationFailed,
 }
 
 /// A `Result` type alias where the `Err` variant is `Error`
@@ -70,6 +73,9 @@ impl StdError for Error {
             | ErrorKind::NotCertificate
             | ErrorKind::KeyTypeMismatch
             | ErrorKind::UnknownCurve(_)
+            | ErrorKind::UnsupportedSignatureAlgorithm(_)
+            | ErrorKind::InvalidSignatureFormat
+            | ErrorKind::SignatureVerificationFailed
             | ErrorKind::UnknownKeyType(_) => None,
         }
     }
@@ -88,6 +94,11 @@ impl fmt::Display for Error {
             ErrorKind::NotCertificate => write!(f, "Not a certificate"),
             ErrorKind::KeyTypeMismatch => write!(f, "Key type mismatch"),
             ErrorKind::UnknownCurve(ref v) => write!(f, "Unknown curve {}", v),
+            ErrorKind::UnsupportedSignatureAlgorithm(ref v) => {
+                write!(f, "Unsupported signature algorithm {}", v)
+            }
+            ErrorKind::InvalidSignatureFormat => write!(f, "Invalid signature format"),
+            ErrorKind::SignatureVerificationFailed => write!(f, "Signature verification failed"),
         }
     }
 }

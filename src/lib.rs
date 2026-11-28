@@ -28,13 +28,22 @@
 
 extern crate base64;
 extern crate byteorder;
+extern crate dsa;
+extern crate ed25519_dalek;
+extern crate p256;
+extern crate p384;
+extern crate p521;
+extern crate rsa;
+extern crate sha1;
 extern crate sha2;
+extern crate signature;
 
 mod cert;
 mod error;
 mod keytype;
 mod pubkey;
 mod reader;
+mod verify;
 mod writer;
 
 // Serialization and deserialization support for sshkeys

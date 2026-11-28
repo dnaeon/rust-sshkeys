@@ -47,6 +47,21 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    /// Returns the `Reader` current offset.
+    ///
+    /// # Example
+    /// ```rust
+    /// # use sshkeys;
+    /// let data = vec![0, 0, 0, 42];
+    /// let mut reader = sshkeys::Reader::new(&data);
+    /// assert_eq!(reader.get_offset(), 0);
+    /// reader.read_u32().unwrap();
+    /// assert_eq!(reader.get_offset(), 4);
+    /// ```
+    pub fn get_offset(&self) -> usize {
+        self.offset
+    }
+
     /// Reads a byte buffer from the wrapped byte sequence and
     /// returns it as a `Vec<u8>`.
     /// The buffer is represented by it's length as `u32` value
