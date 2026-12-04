@@ -929,7 +929,7 @@ pub fn test_ed25519_sk_pubkey() {
 //     certificate regardless of the subject key type, and
 //   - an Ed25519 CA (`ssh_ca_host_key`), which signs `id_ed25519_host-cert.pub`.
 //
-// So the positive tests below exercise RSA-CA and Ed25519-CA verification. No
+// So the positive tests below cover RSA-CA and Ed25519-CA verification. No
 // certificate signed by a DSA or ECDSA CA exists in the repository (and OpenSSH
 // >= 9.8 can no longer generate DSA keys), so those CA paths are not covered by
 // an end-to-end fixture. See issue #4.
@@ -985,6 +985,135 @@ fn test_verify_tampered_signature_fails() {
     // Flip a byte roughly in the middle of the blob (well past the header, well
     // before the signature) so the blob still parses but no longer matches the
     // signature.
+    let idx = decoded.len() / 2;
+    decoded[idx] ^= 0xff;
+    let reencoded = base64::engine::general_purpose::STANDARD.encode(&decoded);
+
+    let tampered = format!("{} {}", kt, reencoded);
+    let cert = sshkeys::Certificate::from_string(&tampered).unwrap();
+    assert!(
+        cert.verify_signature().is_err(),
+        "tampered certificate must not verify"
+    );
+}
+
+#[test]
+fn test_mldsa44_ed25519_pubkey() {
+    let key = sshkeys::PublicKey::from_path("tests/test-keys/id_mldsa44_ed25519.pub").unwrap();
+
+    assert_eq!(key.key_type.name, "ssh-mldsa44-ed25519");
+    assert_eq!(key.key_type.plain, "ssh-mldsa44-ed25519");
+    assert_eq!(key.key_type.short_name, "MLDSA44-ED25519");
+    assert_eq!(key.key_type.is_cert, false);
+    assert_eq!(key.key_type.is_sk, false);
+    assert_eq!(key.key_type.kind, sshkeys::KeyTypeKind::MlDsa44Ed25519);
+
+    // OpenSSH reports a fixed size of 512 bits for this composite key type.
+    assert_eq!(key.bits(), 512);
+    assert_eq!(key.comment, Some("me@home".to_string()));
+
+    let sha256fp = key.fingerprint_with(sshkeys::FingerprintKind::Sha256);
+    let sha384fp = key.fingerprint_with(sshkeys::FingerprintKind::Sha384);
+    let sha512fp = key.fingerprint_with(sshkeys::FingerprintKind::Sha512);
+
+    assert_eq!(sha256fp.kind, sshkeys::FingerprintKind::Sha256);
+    assert_eq!(sha256fp.hash, "mkUZY3b7rX7uCNL9IBX9z4Ki0AEWrPhdq+uT1krBfdk");
+    assert_eq!(sha384fp.kind, sshkeys::FingerprintKind::Sha384);
+    assert_eq!(
+        sha384fp.hash,
+        "dKSnYQo8o/kdGDYtl5YxAf7NskpMUB8X+eL2EHS54Wvjh4pCCxcQKydutVvad/YU"
+    );
+    assert_eq!(sha512fp.kind, sshkeys::FingerprintKind::Sha512);
+    assert_eq!(
+        sha512fp.hash,
+        "8M0PKNNqrQZFchtwoliO9w2e501qd8BAipbxqCYqU6d9a/DjXjTCuW054wxKGvMNnJI0hwvVNEXr/rlFPVIltw"
+    );
+
+    let mldsa = match key.kind {
+        sshkeys::PublicKeyKind::MlDsa44Ed25519(ref k) => k,
+        _ => panic!("Expected ML-DSA-44 + ED25519 public key"),
+    };
+
+    // The composite key is the 1312-byte ML-DSA-44 public key concatenated with
+    // the 32-byte ED25519 public key.
+    assert_eq!(mldsa.key.len(), 1344);
+    assert_eq!(mldsa.mldsa().len(), 1312);
+    assert_eq!(mldsa.ed25519().len(), 32);
+}
+
+#[test]
+fn test_mldsa44_ed25519_subject_cert() {
+    // An ML-DSA-44 + ED25519 key as the *subject* of a certificate, signed by an
+    // Ed25519 CA.
+    let cert =
+        sshkeys::Certificate::from_path("tests/test-keys/id_mldsa44_ed25519-cert.pub").unwrap();
+
+    assert_eq!(cert.key_type.name, "ssh-mldsa44-ed25519-cert");
+    assert_eq!(cert.key_type.plain, "ssh-mldsa44-ed25519");
+    assert_eq!(cert.key_type.short_name, "MLDSA44-ED25519-CERT");
+    assert_eq!(cert.key_type.is_cert, true);
+    assert_eq!(cert.key_type.is_sk, false);
+    assert_eq!(cert.key_type.kind, sshkeys::KeyTypeKind::MlDsa44Ed25519Cert);
+
+    // Public key part of the certificate
+    assert_eq!(cert.key.key_type.name, "ssh-mldsa44-ed25519-cert");
+    assert_eq!(cert.key.key_type.plain, "ssh-mldsa44-ed25519");
+    assert_eq!(cert.key.key_type.kind, sshkeys::KeyTypeKind::MlDsa44Ed25519Cert);
+    assert_eq!(cert.key.bits(), 512);
+    assert_eq!(cert.key.comment, None);
+
+    let sha256fp = cert.key.fingerprint_with(sshkeys::FingerprintKind::Sha256);
+    assert_eq!(sha256fp.hash, "mkUZY3b7rX7uCNL9IBX9z4Ki0AEWrPhdq+uT1krBfdk");
+
+    let mldsa = match cert.key.kind {
+        sshkeys::PublicKeyKind::MlDsa44Ed25519(ref k) => k,
+        _ => panic!("Expected ML-DSA-44 + ED25519 public key"),
+    };
+    assert_eq!(mldsa.key.len(), 1344);
+
+    assert_eq!(cert.serial, 0);
+    assert_eq!(cert.cert_type, sshkeys::CertType::User);
+    assert_eq!(cert.key_id, "john.doe");
+    assert_eq!(cert.valid_principals, vec!["root"]);
+
+    // This certificate is signed by the repository's Ed25519 CA key.
+    assert_eq!(cert.signature_key.key_type.name, "ssh-ed25519");
+    assert_eq!(cert.signature_key.key_type.kind, sshkeys::KeyTypeKind::Ed25519);
+
+    assert_eq!(cert.comment, Some("me@home".to_string()));
+}
+
+#[test]
+fn test_verify_mldsa44_ed25519_ca_cert() {
+    // A certificate signed *by* an ML-DSA-44 + ED25519 CA, so verifying it runs
+    // the composite ML-DSA-44 + ED25519 signature path.
+    let cert =
+        sshkeys::Certificate::from_path("tests/test-keys/id_ed25519_signed_by_mldsa44-cert.pub")
+            .unwrap();
+
+    assert_eq!(cert.signature_key.key_type.name, "ssh-mldsa44-ed25519");
+    assert_eq!(
+        cert.signature_key.key_type.kind,
+        sshkeys::KeyTypeKind::MlDsa44Ed25519
+    );
+    assert_eq!(cert.signature_key.bits(), 512);
+
+    cert.verify_signature()
+        .expect("ML-DSA-44 + ED25519 CA signature should verify");
+}
+
+#[test]
+fn test_verify_mldsa44_ed25519_tampered_signature_fails() {
+    // Tampering with the body of a certificate signed by the ML-DSA CA must make
+    // verification fail. We flip a byte in the base64 payload (well past the
+    // header, well before the signature) so the blob still parses.
+    let contents =
+        std::fs::read_to_string("tests/test-keys/id_ed25519_signed_by_mldsa44-cert.pub").unwrap();
+    let mut parts = contents.split_whitespace();
+    let kt = parts.next().unwrap();
+    let data = parts.next().unwrap();
+
+    let mut decoded = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
     let idx = decoded.len() / 2;
     decoded[idx] ^= 0xff;
     let reencoded = base64::engine::general_purpose::STANDARD.encode(&decoded);
