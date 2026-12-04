@@ -43,6 +43,9 @@ pub(crate) fn verify(ca_key: &PublicKey, signature: &[u8], signed_bytes: &[u8]) 
         PublicKeyKind::Rsa(ref key) => verify_rsa(key, &algo, &sig, signed_bytes),
         PublicKeyKind::Ecdsa(ref key) => verify_ecdsa(key, &algo, &sig, signed_bytes),
         PublicKeyKind::Ed25519(ref key) => verify_ed25519(key, &algo, &sig, signed_bytes),
+        PublicKeyKind::MlDsa44Ed25519(ref key) => {
+            verify_mldsa44_ed25519(key, &algo, &sig, signed_bytes)
+        }
         // DSA (`ssh-dss`) signature verification is implemented for completeness
         // so that `verify_signature` is honest about any certificate it parsed.
         // It has no positive end-to-end test fixture: OpenSSH >= 9.8 removed DSA
@@ -229,5 +232,94 @@ fn verify_dsa(
     let hashed = Sha1::digest(msg);
     verifying_key
         .verify_prehash(&hashed, &signature)
+        .map_err(verification_failed)
+}
+
+// The domain separation prefix and label used when constructing the message
+// representative (`M'`) for the composite signature. Both are fixed ASCII
+// strings taken verbatim from OpenSSH's `ssh-mldsa-eddsa.c`
+// (`COMPOSITE_PREFIX` / `COMPOSITE_LABEL`) and must be reproduced exactly for
+// the signature to verify.
+//
+// This whole module's composite verification is implemented against OpenSSH's
+// reference implementation in `ssh-mldsa-eddsa.c`, which is based on
+// `draft-miller-sshm-mldsa44-ed25519-composite-sigs-00`:
+//   https://github.com/openssh/openssh-portable/blob/master/ssh-mldsa-eddsa.c
+const COMPOSITE_PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
+const COMPOSITE_LABEL: &[u8] = b"COMPSIG-MLDSA44-Ed25519-SHA512";
+
+// Size in bytes of the ML-DSA-44 signature component.
+const MLDSA44_SIGNATURE_SIZE: usize = 2420;
+
+// Size in bytes of the ED25519 signature component.
+const ED25519_SIGNATURE_SIZE: usize = 64;
+
+// Verifies an `ssh-mldsa44-ed25519` composite signature.
+//
+// The composite signature binds together an ML-DSA-44 (FIPS 204) signature and
+// an ED25519 signature. Both halves are computed over the same message
+// representative `M'` and both must verify. `M'` is constructed as:
+//
+//     M' = COMPOSITE_PREFIX || COMPOSITE_LABEL || u8(ctxlen) || ctx || SHA512(msg)
+//
+// where the context (`ctx`) is empty in the SSH case (so `ctxlen` is 0). The
+// ML-DSA-44 verification additionally uses `COMPOSITE_LABEL` as its FIPS 204
+// context string, while the ED25519 verification is a plain verification over
+// `M'`. This mirrors OpenSSH's `crypto_sign_mldsa44_ed25519_verify`.
+fn verify_mldsa44_ed25519(
+    key: &super::pubkey::MlDsa44Ed25519PublicKey,
+    algo: &str,
+    sig: &[u8],
+    msg: &[u8],
+) -> Result<()> {
+    use ed25519_dalek::{Signature as Ed25519Signature, VerifyingKey as Ed25519VerifyingKey};
+    use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa44, Signature, VerifyingKey};
+    use sha2::{Digest, Sha512};
+    use std::convert::{TryFrom, TryInto};
+
+    if algo != "ssh-mldsa44-ed25519" {
+        return Err(Error::with_kind(ErrorKind::UnsupportedSignatureAlgorithm(
+            algo.to_string(),
+        )));
+    }
+
+    // The composite signature is the ML-DSA-44 signature concatenated with the
+    // ED25519 signature.
+    if sig.len() != MLDSA44_SIGNATURE_SIZE + ED25519_SIGNATURE_SIZE {
+        return Err(Error::with_kind(ErrorKind::InvalidSignatureFormat));
+    }
+    let (mldsa_sig, ed25519_sig) = sig.split_at(MLDSA44_SIGNATURE_SIZE);
+
+    // Construct the message representative `M'`. The context is empty in SSH, so
+    // its length byte is zero and no context bytes follow.
+    let mut m_prime = Vec::new();
+    m_prime.extend_from_slice(COMPOSITE_PREFIX);
+    m_prime.extend_from_slice(COMPOSITE_LABEL);
+    m_prime.push(0u8);
+    m_prime.extend_from_slice(&Sha512::digest(msg));
+
+    // Verify the ML-DSA-44 half, using COMPOSITE_LABEL as the FIPS 204 context.
+    let encoded_vk = EncodedVerifyingKey::<MlDsa44>::try_from(key.mldsa())
+        .map_err(|_| Error::with_kind(ErrorKind::InvalidSignatureFormat))?;
+    let verifying_key = VerifyingKey::<MlDsa44>::decode(&encoded_vk);
+    let encoded_sig = EncodedSignature::<MlDsa44>::try_from(mldsa_sig)
+        .map_err(|_| Error::with_kind(ErrorKind::InvalidSignatureFormat))?;
+    let mldsa_signature = Signature::<MlDsa44>::decode(&encoded_sig)
+        .ok_or_else(|| Error::with_kind(ErrorKind::InvalidSignatureFormat))?;
+    if !verifying_key.verify_with_context(&m_prime, COMPOSITE_LABEL, &mldsa_signature) {
+        return Err(Error::with_kind(ErrorKind::SignatureVerificationFailed));
+    }
+
+    // Verify the ED25519 half over the same message representative.
+    let ed25519_key: [u8; 32] = key
+        .ed25519()
+        .try_into()
+        .map_err(|_| Error::with_kind(ErrorKind::InvalidSignatureFormat))?;
+    let verifying_key =
+        Ed25519VerifyingKey::from_bytes(&ed25519_key).map_err(verification_failed)?;
+    let ed25519_signature = Ed25519Signature::from_slice(ed25519_sig)
+        .map_err(|_| Error::with_kind(ErrorKind::InvalidSignatureFormat))?;
+    verifying_key
+        .verify(&m_prime, &ed25519_signature)
         .map_err(verification_failed)
 }

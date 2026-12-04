@@ -27,6 +27,9 @@ pub enum PublicKeyKind {
 
     /// Represents an ED25519 public key.
     Ed25519(Ed25519PublicKey),
+
+    /// Represents an ML-DSA-44 + ED25519 composite public key.
+    MlDsa44Ed25519(MlDsa44Ed25519PublicKey),
 }
 
 /// RSA public key.
@@ -133,6 +136,44 @@ pub struct Ed25519PublicKey {
 
     /// Associated security key application, if any.
     pub sk_application: Option<String>,
+}
+
+/// Size in bytes of the ML-DSA-44 public key component.
+const MLDSA44_PUBLIC_KEY_SIZE: usize = 1312;
+
+/// Size in bytes of the ED25519 public key component.
+const ED25519_PUBLIC_KEY_SIZE: usize = 32;
+
+/// Size in bytes of the composite ML-DSA-44 + ED25519 public key.
+pub(crate) const MLDSA44_ED25519_PUBLIC_KEY_SIZE: usize =
+    MLDSA44_PUBLIC_KEY_SIZE + ED25519_PUBLIC_KEY_SIZE;
+
+/// ML-DSA-44 + ED25519 composite public key.
+///
+/// This is the post-quantum composite key type introduced in OpenSSH 10.4. The
+/// key material is the concatenation of an ML-DSA-44 (FIPS 204) public key and
+/// an ED25519 public key.
+///
+/// This implementation follows OpenSSH's reference implementation in
+/// `ssh-mldsa-eddsa.c`, which is based on
+/// `draft-miller-sshm-mldsa44-ed25519-composite-sigs-00`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MlDsa44Ed25519PublicKey {
+    /// The composite public key, i.e. the ML-DSA-44 public key concatenated
+    /// with the ED25519 public key.
+    pub key: Vec<u8>,
+}
+
+impl MlDsa44Ed25519PublicKey {
+    /// Returns the ML-DSA-44 public key component (1312 bytes).
+    pub fn mldsa(&self) -> &[u8] {
+        &self.key[..MLDSA44_PUBLIC_KEY_SIZE]
+    }
+
+    /// Returns the ED25519 public key component (32 bytes).
+    pub fn ed25519(&self) -> &[u8] {
+        &self.key[MLDSA44_PUBLIC_KEY_SIZE..]
+    }
 }
 
 /// A type which represents an OpenSSH public key.
@@ -412,6 +453,17 @@ impl PublicKey {
 
                 PublicKeyKind::Ed25519(k)
             }
+            KeyTypeKind::MlDsa44Ed25519 | KeyTypeKind::MlDsa44Ed25519Cert => {
+                // The composite public key is a single blob holding the ML-DSA-44
+                // public key concatenated with the ED25519 public key.
+                let key = reader.read_bytes()?;
+                if key.len() != MLDSA44_ED25519_PUBLIC_KEY_SIZE {
+                    return Err(Error::with_kind(ErrorKind::InvalidFormat));
+                }
+                let k = MlDsa44Ed25519PublicKey { key: key };
+
+                PublicKeyKind::MlDsa44Ed25519(k)
+            }
         };
 
         let key = PublicKey {
@@ -447,6 +499,11 @@ impl PublicKey {
             // ED25519 key size is 256 bits
             // https://tools.ietf.org/html/draft-josefsson-eddsa-ed25519-03#section-5.5
             PublicKeyKind::Ed25519(_) => 256,
+            // For the ML-DSA-44 + ED25519 composite key OpenSSH reports a fixed
+            // size of 512 bits, matching the size of the composite private key
+            // (an ML-DSA-44 32-byte seed plus an ED25519 32-byte seed). See the
+            // `.keybits` field in OpenSSH's `ssh-mldsa-eddsa.c`.
+            PublicKeyKind::MlDsa44Ed25519(_) => 512,
         }
     }
 
@@ -485,6 +542,9 @@ impl PublicKey {
                 if self.key_type.kind == KeyTypeKind::Ed25519Sk {
                     w.write_string(&k.sk_application.as_ref().unwrap());
                 }
+            }
+            PublicKeyKind::MlDsa44Ed25519(ref k) => {
+                w.write_bytes(&k.key);
             }
         }
 
