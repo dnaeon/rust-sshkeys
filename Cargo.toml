@@ -1,6 +1,6 @@
 [package]
 name = "sshkeys"
-version = "0.3.5"
+version = "0.4.0"
 authors = ["Marin Atanasov Nikolov <dnaeon@gmail.com>"]
 description = "Rust library for parsing OpenSSH certificates and public keys"
 documentation = "https://docs.rs/sshkeys"
@@ -22,6 +22,7 @@ p256 = "0.14"
 p384 = "0.14"
 p521 = "0.14"
 ed25519-dalek = "3.0"
+ml-dsa = "0.1"
 signature = "3.0"
 serde = { version = "1", optional = true }
 
